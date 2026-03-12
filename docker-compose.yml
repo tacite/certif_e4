@@ -1,0 +1,176 @@
+services:
+
+  # ──────────────────────────────────────────
+  # BASE SOURCE — Catalogue streaming fictif
+  # Alimentée au démarrage par 02_init_source.sql
+  # ──────────────────────────────────────────
+  postgres_source:
+    image: postgres:16-alpine
+    container_name: cinedata_source
+    environment:
+      POSTGRES_DB: streaming_source
+      POSTGRES_USER: streaming
+      POSTGRES_PASSWORD: streaming123
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./sql/02_init_source.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U streaming -d streaming_source" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────
+  # BASE CIBLE — CinéData DWH
+  # Initialisée avec le DDL complet (01_ddl_cinedata.sql)
+  # ──────────────────────────────────────────
+  postgres_cinedata:
+    image: postgres:16-alpine
+    container_name: cinedata_target
+    environment:
+      POSTGRES_DB: cinedata
+      POSTGRES_USER: cinedata
+      POSTGRES_PASSWORD: cinedata123
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./sql/01_ddl_cinedata.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - cinedata_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U cinedata -d cinedata" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────
+  # INGEST 1 — API TMDb (C8)
+  # ──────────────────────────────────────────
+  ingest_tmdb:
+    build:
+      context: ./01_tmdb
+      dockerfile: Dockerfile
+    container_name: cinedata_ingest_tmdb
+    environment:
+      # Base cible
+      DB_HOST: postgres_cinedata
+      DB_PORT: "5432"
+      DB_NAME: cinedata
+      DB_USER: cinedata
+      DB_PASSWORD: cinedata123
+      # Clé TMDb (fournie via .env)
+      TMDB_API_KEY: ${TMDB_API_KEY}
+      # Nombre de films à récupérer (pages de 20 films)
+      TMDB_NB_PAGES: ${TMDB_NB_PAGES:-5}
+    depends_on:
+      postgres_cinedata:
+        condition: service_healthy
+    profiles: [ "ingest" ]
+    restart: "no"
+
+  # ──────────────────────────────────────────
+  # INGEST 2 — Extraction SQL PostgreSQL (C10)
+  # ──────────────────────────────────────────
+  ingest_sql:
+    build:
+      context: ./03_sql
+      dockerfile: Dockerfile
+    container_name: cinedata_ingest_sql
+    environment:
+      # Base source
+      SRC_HOST: postgres_source
+      SRC_PORT: "5432"
+      SRC_DB: streaming_source
+      SRC_USER: streaming
+      SRC_PASSWORD: streaming123
+      # Base cible
+      DB_HOST: postgres_cinedata
+      DB_PORT: "5432"
+      DB_NAME: cinedata
+      DB_USER: cinedata
+      DB_PASSWORD: cinedata123
+    depends_on:
+      postgres_source:
+        condition: service_healthy
+      postgres_cinedata:
+        condition: service_healthy
+    profiles: [ "ingest" ]
+    restart: "no"
+
+  # ──────────────────────────────────────────
+  # INGEST 4 — Fichiers CSV box-office (C12)
+  # ──────────────────────────────────────────
+  ingest_csv:
+    build:
+      context: ./04_csv
+      dockerfile: Dockerfile
+    container_name: cinedata_ingest_csv
+    environment:
+      DB_HOST: postgres_cinedata
+      DB_PORT: "5432"
+      DB_NAME: cinedata
+      DB_USER: cinedata
+      DB_PASSWORD: cinedata123
+    depends_on:
+      postgres_cinedata:
+        condition: service_healthy
+    profiles: [ "ingest" ]
+    restart: "no"
+
+  # ──────────────────────────────────────────
+  # INGEST 5 — Big Data Parquet MovieLens (C12)
+  # ──────────────────────────────────────────
+  ingest_parquet:
+    build:
+      context: ./05_parquet
+      dockerfile: Dockerfile
+    container_name: cinedata_ingest_parquet
+    environment:
+      DB_HOST: postgres_cinedata
+      DB_PORT: "5432"
+      DB_NAME: cinedata
+      DB_USER: cinedata
+      DB_PASSWORD: cinedata123
+      # Seuil minimum de ratings pour inclure un film
+      ML_MIN_RATINGS: ${ML_MIN_RATINGS:-50}
+    volumes:
+      # Le fichier Parquet MovieLens est monté depuis le host
+      # Télécharger : https://www.kaggle.com/datasets/grouplens/movielens-25m-dataset
+      - ./05_parquet/data:/app/data:ro
+    depends_on:
+      postgres_cinedata:
+        condition: service_healthy
+    profiles: [ "ingest" ]
+    restart: "no"
+
+  # ──────────────────────────────────────────
+  # API FastAPI — CinéData
+  # ──────────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: cinedata_api
+    ports:
+      - "8000:8000"
+    environment:
+      DB_HOST: postgres_cinedata
+      DB_PORT: "5432"
+      DB_NAME: cinedata
+      DB_USER: cinedata
+      DB_PASSWORD: cinedata123
+    depends_on:
+      postgres_cinedata:
+        condition: service_healthy
+    profiles: [ "api" ]
+    restart: unless-stopped
+
+volumes:
+  cinedata_data:
+    driver: local
+
+networks:
+  default:
+    name: cinedata_network

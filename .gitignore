@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+
+# Environnements virtuels
+.venv/
+__pycache__/
+*.pyc
+
+# Variables d'environnement
+.env
+
+# Données volumineuses
+05_parquet/data/ratings.parquet
+05_parquet/data/ratings.csv
